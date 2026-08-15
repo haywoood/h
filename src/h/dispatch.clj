@@ -1,0 +1,223 @@
+(ns h.dispatch
+  "CLI parsing and the dispatch ladder. The only namespace that knows argv.
+  Deterministic paths (builtins, exact/prefix/levenshtein matches) never touch
+  the network; the LLM router only runs when nothing local matched."
+  (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [h.config :as config]
+            [h.io :as hio]
+            [h.llm :as llm]
+            [h.registry :as registry]
+            [h.scaffold :as scaffold]
+            [h.ui :as ui]))
+
+(defn- hname [] (:name (config/identity)))
+
+;; ---------------------------------------------------------------- rendering
+
+(defn- helpers-table [catalog]
+  (if-let [helpers (seq (:helpers catalog))]
+    (ui/table (for [{:keys [name doc]} helpers]
+                [(str "  " (ui/cyan name))
+                 (if (str/blank? doc) (ui/dim "(no doc)") doc)]))
+    (str "  " (ui/dim (str "(none yet — try: " (hname) " new my-helper \"what it does\")")))))
+
+(defn- usage [catalog]
+  (let [{:keys [name version]} (config/identity)]
+    (println (str (ui/bold name) " " version
+                  (ui/dim " — personal helper dispatcher")))
+    (println)
+    (println (str "usage: " name " <helper|builtin> [args…]"))
+    (println)
+    (println (ui/bold "builtins"))
+    (println (ui/table
+              [["  ls" "list helpers"]
+               ["  help [query]" "explain which helper fits a request (LLM)"]
+               ["  new NAME [desc…] [--agent]" "scaffold a helper (--agent: pi writes and verifies it)"]
+               ["  doctor" "environment self-check"]
+               ["  --version" "print name and version"]]))
+    (println)
+    (println (ui/bold "helpers"))
+    (println (helpers-table catalog))
+    0))
+
+;; ------------------------------------------------------------ running one
+
+(defn- run-helper
+  "Load the helper ns, call its main in-process; tee output for the on-fail
+  doctor when :on-fail is :suggest. Returns the helper's exit code."
+  [entry args cfg]
+  (if-let [main-fn (try (requiring-resolve (symbol (str (:ns entry)) "main"))
+                        (catch Exception e
+                          (ui/warn (str "failed to load " (:file entry) ": " (ex-message e)))
+                          nil))]
+    (let [tee? (= :suggest (:on-fail cfg))
+          sb (StringBuilder.)
+          {out-w :writer out-done! :done!} (when tee? (hio/tee *out* sb 4096))
+          {err-w :writer err-done! :done!} (when tee? (hio/tee *err* sb 4096))
+          invoke #(let [r (main-fn args)] (if (integer? r) r 0))
+          t0 (System/currentTimeMillis)
+          code (try
+                 (if tee?
+                   (binding [*out* out-w *err* err-w] (invoke))
+                   (invoke))
+                 (catch Throwable e
+                   (ui/warn (str (:name entry) " crashed: " (ex-message e)))
+                   (when (System/getenv "H_DEBUG")
+                     (binding [*out* *err*] (.printStackTrace e)))
+                   1)
+                 (finally
+                   (when tee? (out-done!) (err-done!))))
+          elapsed (- (System/currentTimeMillis) t0)]
+      (when (> elapsed 10000)
+        (ui/note (str (:name entry) " finished in " (ui/duration elapsed)
+                      " (exit " code ")")))
+      (when (and (pos? code) tee?)
+        (when-let [d (llm/diagnose (str/join " " (cons (:name entry) args))
+                                   (str sb))]
+          (ui/note (str (hname) ": doctor: " d))))
+      code)
+    1))
+
+;; ---------------------------------------------------------------- builtins
+
+(defn- help-cmd [catalog query-args]
+  (if (empty? query-args)
+    (usage catalog)
+    (let [menu (pr-str (mapv #(select-keys % [:name :doc]) (:helpers catalog)))
+          answer (llm/ask-direct
+                  (str/join " " query-args)
+                  :system (str "You explain which helper of the `" (hname)
+                               "` CLI fits the user's request and show the exact "
+                               "command to run. Available helpers:\n" menu
+                               "\nIf none fits, say so. Be brief.")
+                  :label "consulting the catalog")]
+      (if answer
+        (do (println answer) 0)
+        (do (println (helpers-table catalog)) 1)))))
+
+(defn- new-cmd [rest-args]
+  (let [agent? (boolean (some #{"--agent"} rest-args))
+        [name & desc] (remove #{"--agent"} rest-args)]
+    (if (nil? name)
+      (do (ui/warn (str "usage: " (hname) " new NAME [description…] [--agent]"))
+          2)
+      (scaffold/new-helper name (when (seq desc) (str/join " " desc))
+                           :agent? agent?))))
+
+(defn- version->vec [v]
+  (mapv #(or (parse-long %) 0) (str/split (str v) #"\.")))
+
+(defn- doctor-cmd [cfg catalog]
+  (let [root (config/home-path)
+        results
+        [;; 1. bb version
+         (let [want (:min-bb-version (edn/read-string (slurp (str (fs/path root "bb.edn")))))
+               have (System/getProperty "babashka.version")
+               pass (<= (compare (version->vec want) (version->vec have)) 0)]
+           (if pass
+             (ui/ok (str "bb " have " ≥ " want))
+             (ui/fail (str "bb " have " < required " want)))
+           pass)
+         ;; 2. config
+         (let [problems (config/problems cfg)]
+           (if (empty? problems)
+             (ui/ok "config.edn loads and validates")
+             (ui/fail (str "config.edn: " (str/join "; " problems))))
+           (empty? problems))
+         ;; 3. catalog
+         (let [helpers (:helpers catalog)
+               undocumented (map :name (filter #(str/blank? (:doc %)) helpers))
+               unloadable (remove (fn [{:keys [ns]}]
+                                    (try (requiring-resolve (symbol (str ns) "main"))
+                                         (catch Exception _ nil)))
+                                  helpers)
+               pass (and (seq helpers) (empty? undocumented) (empty? unloadable))]
+           (cond
+             (empty? helpers) (ui/fail "no helpers found under src/h/helpers/")
+             (seq undocumented) (ui/fail (str "helpers missing ns docstrings: "
+                                              (str/join ", " undocumented)))
+             (seq unloadable) (ui/fail (str "helpers without a loadable main: "
+                                            (str/join ", " (map :name unloadable))))
+             :else (ui/ok (str (count helpers) " helpers, all documented, all load")))
+           pass)
+         ;; 4. pi on PATH
+         (let [exe (first (get-in cfg [:pi :cmd]))]
+           (cond
+             (nil? exe) (do (ui/ok "pi: ok (skipped — :pi :cmd unset)") true)
+             (fs/which exe) (do (ui/ok (str exe " on PATH (" (fs/which exe) ")")) true)
+             :else (do (ui/fail (str exe " not on PATH")) false)))
+         ;; 5 + 6. endpoint reachable, configured model present
+         (let [ids (ui/with-spinner "checking llm endpoint" (llm/models))
+               model (get-in cfg [:llm :model])]
+           (cond
+             (nil? ids)
+             (do (ui/fail (str "llm endpoint unreachable: " (get-in cfg [:llm :url]))) false)
+             (some #{model} ids)
+             (do (ui/ok (str "llm endpoint up, model " model " available")) true)
+             :else
+             (do (ui/fail (str "model " model " not in /v1/models — available: "
+                               (str/join ", " ids)))
+                 false)))]]
+    (if (every? true? results) 0 1)))
+
+;; ------------------------------------------------------------- resolution
+
+(defn- route-or-hint [cfg catalog name rest-args]
+  (let [no-match! (fn []
+                    (ui/warn (str (hname) ": no helper called " name))
+                    (ui/note (str "see `" (hname) " ls`, or `" (hname)
+                                  " help \"what you want\"`"))
+                    1)]
+    (if (not= :llm (get-in cfg [:router :mode]))
+      (no-match!)
+      (if-let [{:keys [helper confidence reason]}
+               (llm/route catalog (str/join " " (cons name rest-args)))]
+        (if (and helper
+                 (>= confidence (get-in cfg [:router :min-confidence]))
+                 (registry/find catalog helper))
+          (do (ui/note (str (hname) ": → " helper " (" reason ")"))
+              (run-helper (registry/find catalog helper) rest-args cfg))
+          (do (ui/warn (str (hname) ": "
+                            (if (str/blank? reason) "no helper matched" reason)))
+              (ui/note (str "see `" (hname) " ls`"))
+              1))
+        (no-match!)))))
+
+(defn- dispatch-helper [cfg catalog name rest-args]
+  (if-let [entry (registry/find catalog name)]
+    (run-helper entry rest-args cfg)
+    (let [candidates (registry/fuzzy-match catalog name)]
+      (cond
+        (= 1 (count candidates))
+        (do (ui/note (str (hname) ": (did you mean " (first candidates) "?)"))
+            (run-helper (registry/find catalog (first candidates)) rest-args cfg))
+
+        (seq candidates)
+        (do (ui/warn (str (hname) ": ambiguous — did you mean: "
+                          (str/join ", " candidates) "?"))
+            1)
+
+        :else
+        (route-or-hint cfg catalog name rest-args)))))
+
+;; ------------------------------------------------------------------ entry
+
+(defn main
+  "Zero-arity (script entry) exits the process with the dispatch result.
+  One-arity returns the exit code and is REPL-safe: (main [\"ls\"])."
+  ([] (System/exit (main (vec (or *command-line-args* [])))))
+  ([args]
+   (let [cfg (config/load-config)
+         catalog (delay (registry/catalog (config/home-path)))
+         [cmd & rest-args] args]
+     (case cmd
+       nil (usage @catalog)
+       ("-h" "--help") (usage @catalog)
+       "--version" (do (println (str (hname) " " (:version (config/identity)))) 0)
+       "ls" (do (println (helpers-table @catalog)) 0)
+       "help" (help-cmd @catalog rest-args)
+       "new" (new-cmd rest-args)
+       "doctor" (doctor-cmd cfg @catalog)
+       (dispatch-helper cfg @catalog cmd (vec rest-args))))))

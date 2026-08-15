@@ -1,0 +1,9 @@
+{:identity {:name "h" :version "0.1.0"}
+ :llm {:url "http://fig:8080/v1"
+       :model "qwen3.8-27b-fp8"
+       :context-chars 8000
+       :timeout-ms 120000}
+ :pi {:cmd ["pi" "-p" "--no-session"]}
+ :router {:mode :llm
+          :min-confidence 0.7}
+ :on-fail :suggest}
