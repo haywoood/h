@@ -4,7 +4,7 @@
 in Clojure and run by [babashka](https://babashka.org). Every helper is a
 single plain-text file in this repo. A local LLM (LAN endpoint) and the `pi`
 coding agent are wired in as UX glue: fuzzy + natural-language routing,
-`h ask`, failure diagnosis, and AI-written-and-verified scaffolding.
+`h ask`, failure diagnosis, and `h forge` (pi writes and verifies new helpers).
 
 Quickstart:
 
@@ -23,7 +23,8 @@ h doctor          # green = this machine is fully set up
 | `h ls` | list helpers with their docs |
 | `h help "query"` | LLM explains which helper fits and shows the command |
 | `h ask Q [FILE…] [--agent]` | ask the local model (streams tokens); files are inlined as context; `--agent` hands it to pi with tools |
-| `h new NAME ["desc"] [--agent]` | scaffold a helper; `--agent` has pi write it and verify it against a live nREPL |
+| `h new NAME ["desc"]` | scaffold a helper stub (deterministic, no LLM) |
+| `h forge NAME ["desc"]` | have pi write the helper and verify it against a live nREPL |
 | `h doctor` | environment self-check (bb version, config, catalog, pi, endpoint, model drift) |
 | `h --version` | deployment name + version from config |
 
@@ -52,8 +53,9 @@ argv parsing, the derived `--help`, and the LLM router. From the shipped
 Without a `cli` map, `main` just receives the raw vector of CLI strings.
 That's it — no registration, no shim. `h scribe` finds it immediately, and
 `h scribe --help` prints the derived usage. Or generate one:
-`h new greet "print a friendly greeting"` (add `--agent` to have pi write
-the implementation and verify it by REPL eval before handing it back).
+`h new greet "print a friendly greeting"` writes a stub (with a commented-out
+`cli` skeleton); `h forge greet "print a friendly greeting"` has pi write
+the implementation and verify it by REPL eval before handing it back.
 
 Helpers run **in-process** inside the dispatcher: return exit codes, never
 call `System/exit`, and keep namespaces free of load-time side effects.
@@ -88,8 +90,9 @@ path, no restart anywhere. For Emacs/CIDER (or any nREPL client):
 - `.pi/extensions/clj-hooks.ts` runs `clj-paren-repair` (+ cljfmt) after
   every pi edit of a `.clj` file and tells the model to re-read when the
   formatter changed it.
-- `h new NAME "desc" --agent` = pi writes the helper, evals it until `main`
-  returns 0, then runs it through `./h` itself.
+- `h forge NAME "desc"` = pi writes the helper, evals it until `main`
+  returns 0, then runs it through `./h` itself. (`h new NAME "desc"`
+  is the deterministic stub path — no LLM involved.)
 
 ## Configuration (`config.edn`)
 

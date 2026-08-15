@@ -45,7 +45,7 @@
     (println (ui/table
               [["  ls" "list helpers"]
                ["  help [query]" "explain which helper fits a request (LLM)"]
-               ["  new NAME [desc…] [--agent]" "scaffold a helper (--agent: pi writes and verifies it)"]
+               ["  new NAME [desc…]" "scaffold a helper stub (deterministic)"]
                ["  doctor" "environment self-check"]
                ["  --version" "print name and version"]]))
     (println)
@@ -132,13 +132,15 @@
         (do (println (helpers-table catalog)) 1)))))
 
 (defn- new-cmd [rest-args]
-  (let [agent? (boolean (some #{"--agent"} rest-args))
-        [name & desc] (remove #{"--agent"} rest-args)]
-    (if (nil? name)
-      (do (ui/warn (str "usage: " (hname) " new NAME [description…] [--agent]"))
-          2)
-      (scaffold/new-helper name (when (seq desc) (str/join " " desc))
-                           :agent? agent?))))
+  (if (some #{"--agent"} rest-args)
+    (do (ui/warn (str (hname) " new --agent has moved: use `" (hname)
+                      " forge NAME \"description\"`"))
+        2)
+    (let [[name & desc] rest-args]
+      (if (nil? name)
+        (do (ui/warn (str "usage: " (hname) " new NAME [description…]"))
+            2)
+        (scaffold/new-helper name (when (seq desc) (str/join " " desc)))))))
 
 (defn- version->vec [v]
   (mapv #(or (parse-long %) 0) (str/split (str v) #"\.")))
@@ -176,12 +178,12 @@
                                             (str/join ", " (map :name unloadable))))
              :else (ui/ok (str (count helpers) " helpers, all documented, all load")))
            pass)
-         ;; 4. pi on PATH
+         ;; 4. pi on PATH (informational only — forge is the sole consumer)
          (let [exe (first (get-in cfg [:pi :cmd]))]
            (cond
              (nil? exe) (do (ui/ok "pi: ok (skipped — :pi :cmd unset)") true)
              (fs/which exe) (do (ui/ok (str exe " on PATH (" (fs/which exe) ")")) true)
-             :else (do (ui/fail (str exe " not on PATH")) false)))
+             :else (do (ui/ok (str exe " not on PATH (only forge needs it)")) true)))
          ;; 5 + 6. endpoint reachable, both model pins present, :fast warmth
          (let [full (ui/with-spinner "checking llm endpoint" (llm/models-full))
                legacy (get-in cfg [:llm :model])

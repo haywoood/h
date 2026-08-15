@@ -27,6 +27,10 @@ helper name — `src/h/helpers/net/dns.clj` is invoked as `h net/dns`):
   0)                ; int exit code; 0 = success, 2 = usage error
 ```
 
+New helpers: `h new NAME "what it does"` writes a deterministic stub (with a
+commented-out `cli` skeleton); `h forge NAME "what it does"` hands the job to
+pi, which writes the helper and verifies it against the live nREPL (§3).
+
 Rules:
 - The ns docstring is mandatory and must be one line (`h doctor` checks it).
 - `cli`, when present, MUST be a literal map — a non-literal `(def cli …)`
