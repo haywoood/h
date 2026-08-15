@@ -96,7 +96,8 @@ path, no restart anywhere. For Emacs/CIDER (or any nREPL client):
 ```edn
 {:identity {:name "h" :version "0.1.0"}   ; a work clone can say "hw"
  :llm {:url "http://fig:8080/v1"          ; OpenAI-compatible, /v1 included
-       :model "qwen3.8-27b-fp8"
+       :models {:fast "qwen3.8-27b-fp8"   ; routing/translation — shares :main until fig
+                :main "qwen3.8-27b-fp8"}  ; hosts a small resident model
        :context-chars 8000                ; per-file truncation for h ask
        :timeout-ms 120000}                ; generous: cold model loads are slow
  :pi {:cmd ["pi" "-p" "--no-session"]}
@@ -107,6 +108,14 @@ path, no restart anywhere. For Emacs/CIDER (or any nREPL client):
 
 Values deep-merge over built-in defaults. `$H_HOME` points `h` at a
 different checkout (it must contain `bb.edn` and `src/h/helpers/`).
+
+### Model tiers
+
+`:models` names two roles: `:fast` serves the latency-critical paths
+(LLM routing, translation) and `:main` serves heavy work (`h ask`,
+`help`, failure diagnosis). A legacy single `:model` string still works
+and serves both tiers. Keep a small model resident for `:fast` —
+`h doctor` warns when the `:fast` pin is cold.
 
 ## LLM + pi backends
 
@@ -145,8 +154,8 @@ everything `h` uses is built into the native babashka binary.
   paths (exact/prefix/typo matches, `ls`, `scribe`, …) keep working.
 - **First LLM call hangs then times out** — the model is cold-loading;
   llama-swap keeps loading after the timeout, so just retry.
-- **Model id rejected** — the lineup drifted; `h doctor` lists current ids,
-  update `:llm :model`.
+- **Model id rejected** — the lineup drifted; `h doctor` lists current ids
+  and which pins are missing, update `:llm :models`.
 - **`h` not found** — `~/.local/bin` not on PATH (install.sh warns).
 - **Router acting weird** — set `:router {:mode :off}` (or `:suggest`);
   everything else is unaffected.

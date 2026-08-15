@@ -182,18 +182,27 @@
              (nil? exe) (do (ui/ok "pi: ok (skipped — :pi :cmd unset)") true)
              (fs/which exe) (do (ui/ok (str exe " on PATH (" (fs/which exe) ")")) true)
              :else (do (ui/fail (str exe " not on PATH")) false)))
-         ;; 5 + 6. endpoint reachable, configured model present
-         (let [ids (ui/with-spinner "checking llm endpoint" (llm/models))
-               model (get-in cfg [:llm :model])]
+         ;; 5 + 6. endpoint reachable, both model pins present, :fast warmth
+         (let [full (ui/with-spinner "checking llm endpoint" (llm/models-full))
+               legacy (get-in cfg [:llm :model])
+               fast (or (get-in cfg [:llm :models :fast]) legacy)
+               main (or (get-in cfg [:llm :models :main]) legacy)
+               ids (mapv :id full)]
            (cond
-             (nil? ids)
+             (nil? full)
              (do (ui/fail (str "llm endpoint unreachable: " (get-in cfg [:llm :url]))) false)
-             (some #{model} ids)
-             (do (ui/ok (str "llm endpoint up, model " model " available")) true)
              :else
-             (do (ui/fail (str "model " model " not in /v1/models — available: "
-                               (str/join ", " ids)))
-                 false)))]]
+             (let [missing (remove (set ids) [fast main])]
+               (if (seq missing)
+                 (do (ui/fail (str (str/join ", " missing) " not in /v1/models — available: "
+                                   (str/join ", " ids)))
+                     false)
+                 (do (ui/ok (str "llm endpoint up — fast: " fast " · main: " main
+                                 " (both in /v1/models)"))
+                     (when-not (some #(and (= (:id %) fast) (:loaded? %)) full)
+                       (ui/note (str "note: :fast model " fast " is cold — routing will be "
+                                     "slow until llama-swap keeps a small model resident")))
+                     true)))))]]
     (if (every? true? results) 0 1)))
 
 ;; ------------------------------------------------------------- resolution

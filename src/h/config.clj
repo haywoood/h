@@ -8,7 +8,8 @@
 (def defaults
   {:identity {:name "h" :version "0.1.0"}
    :llm {:url "http://fig:8080/v1"
-         :model "qwen3.8-27b-fp8"
+         :models {:fast "qwen3.8-27b-fp8"
+                  :main "qwen3.8-27b-fp8"}
          :context-chars 8000
          :timeout-ms 120000}
    :pi {:cmd ["pi" "-p" "--no-session"]}
@@ -78,8 +79,11 @@
           ":identity :version must be a string")
         (when-not (string? (get-in cfg [:llm :url]))
           ":llm :url must be a string")
-        (when-not (string? (get-in cfg [:llm :model]))
-          ":llm :model must be a string")
+        (when-not (or (and (map? (get-in cfg [:llm :models]))
+                           (string? (get-in cfg [:llm :models :main]))
+                           (string? (get-in cfg [:llm :models :fast])))
+                      (string? (get-in cfg [:llm :model])))
+          ":llm needs :models {:main str :fast str} or a legacy :model string")
         (when-not (pos-int? (get-in cfg [:llm :context-chars]))
           ":llm :context-chars must be a positive int")
         (when-not (pos-int? (get-in cfg [:llm :timeout-ms]))

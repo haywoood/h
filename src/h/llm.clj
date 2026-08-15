@@ -28,6 +28,12 @@
 
 (def default-system "You are a concise helpful assistant running locally.")
 
+(defn- model-for
+  "Model id for a tier (:fast | :main); legacy :model pins serve both tiers."
+  [tier]
+  (or (get-in (config/load-config) [:llm :models tier])
+      (get-in (config/load-config) [:llm :model])))
+
 (defn- user-content [prompt files]
   (apply str prompt
          (for [[path content] files]
@@ -59,11 +65,13 @@
 (defn ask-direct
   "One-shot chat completion against the configured endpoint.
   files = {path → content (already truncated by the caller)}.
+  :tier picks the model (:main default, :fast for latency-critical paths);
   :stream true prints tokens as they arrive (and still returns the full text);
   without it the reply is returned with any <think> block stripped.
   Returns nil (plus one stderr warning) on any HTTP/timeout/parse failure."
-  [prompt & {:keys [system files stream label]}]
-  (let [{:keys [url model timeout-ms]} (:llm (config/load-config))
+  [prompt & {:keys [system files stream label tier] :or {tier :main}}]
+  (let [{:keys [url timeout-ms]} (:llm (config/load-config))
+        model (model-for tier)
         stop! (ui/spinner-start (or label (str "→ " model)))]
     (try
       (let [resp (http/post (str url "/chat/completions")
@@ -112,9 +120,10 @@
       (hio/run cmd [prompt] :dir dir
                :in (when-not (ui/tty? :stdin) (java.io.File. "/dev/null"))))))
 
-(defn models
-  "Model ids from GET <url>/models — the source of truth for the drifting
-  lineup. nil (plus one stderr warning) on any failure."
+(defn models-full
+  "GET <url>/models as [{:id … :loaded? bool} …] — the source of truth for
+  the drifting lineup and which pin is currently warm (loaded in RAM).
+  nil (plus one stderr warning) on any failure."
   []
   (try
     (let [{:keys [url]} (:llm (config/load-config))
@@ -124,10 +133,17 @@
                           :timeout 5000
                           :throw false})]
       (if (= 200 (:status resp))
-        (mapv :id (:data (json/parse-string (:body resp) keyword)))
+        (mapv (fn [m] {:id (:id m)
+                       :loaded? (= "loaded" (get-in m [:status :value]))})
+              (:data (json/parse-string (:body resp) keyword)))
         (unavailable! (str "HTTP " (:status resp)))))
     (catch Exception e
       (unavailable! (or (ex-message e) (str (class e)))))))
+
+(defn models
+  "Model ids only (nil when the endpoint is down)."
+  []
+  (some-> (models-full) (mapv :id)))
 
 (defn- parse-edn-map
   "First EDN map in a model reply, tolerating code fences and prose."
@@ -152,7 +168,7 @@
                  "Pick the single best helper for the intent, or none if no helper fits.\n"
                  "Respond with EXACTLY one EDN map and nothing else:\n"
                  "{:helper \"<name or nil>\" :confidence <number 0.0-1.0> :reason \"<≤12 words>\"}")]
-    (when-let [m (some-> (ask-direct ":route" :system sys :label "routing")
+    (when-let [m (some-> (ask-direct ":route" :system sys :tier :fast)
                          parse-edn-map)]
       (let [helper (:helper m)
             helper (when (and (string? helper)
