@@ -1,0 +1,144 @@
+# h — personal helper dispatcher
+
+`h` is one global command that dispatches to personal helper scripts written
+in Clojure and run by [babashka](https://babashka.org). Every helper is a
+single plain-text file in this repo. A local LLM (LAN endpoint) and the `pi`
+coding agent are wired in as UX glue: fuzzy + natural-language routing,
+`h ask`, failure diagnosis, and AI-written-and-verified scaffolding.
+
+Quickstart:
+
+```sh
+./install.sh      # symlinks ./h into ~/.local/bin
+h ls
+h doctor          # green = this machine is fully set up
+```
+
+## Commands
+
+| command | what it does |
+|---|---|
+| `h <helper> [args…]` | run a helper (exact, prefix, or close-typo match) |
+| `h <anything else>` | LLM router picks the helper for your intent (transparent: `h: → scribe (…)` on stderr) |
+| `h ls` | list helpers with their docs |
+| `h help "query"` | LLM explains which helper fits and shows the command |
+| `h ask Q [FILE…] [--agent]` | ask the local model (streams tokens); files are inlined as context; `--agent` hands it to pi with tools |
+| `h new NAME ["desc"] [--agent]` | scaffold a helper; `--agent` has pi write it and verify it against a live nREPL |
+| `h doctor` | environment self-check (bb version, config, catalog, pi, endpoint, model drift) |
+| `h --version` | deployment name + version from config |
+
+## Adding a helper (one file)
+
+A helper is one file: `src/h/helpers/<name>.clj`. Dashes in the name become
+underscores in the filename; subdirectories become `/` in the command
+(`src/h/helpers/net/dns.clj` → `h net/dns`).
+
+```clojure
+(ns h.helpers.greet
+  "print a friendly greeting")           ; ← shown by `h ls` and the router
+
+(defn main [args]                        ; args = vector of CLI strings
+  (println "hello," (or (first args) "world"))
+  0)                                     ; int exit code
+```
+
+That's it — no registration, no shim. `h greet` finds it immediately.
+Or generate one: `h new greet "print a friendly greeting"` (add `--agent`
+to have pi write the implementation and verify it by REPL eval before
+handing it back).
+
+Helpers run **in-process** inside the dispatcher: return exit codes, never
+call `System/exit`, and keep namespaces free of load-time side effects.
+Available APIs: `h.io` (subprocesses, file utils), `h.llm` (`ask-direct`,
+`ask-pi`), `h.ui` (colors, tables, spinners — use it so output stays
+consistent), `h.config`, plus everything built into babashka.
+
+## REPL workflow (REPL-first, bb-native)
+
+```sh
+bb repl        # at the repo root; bb.edn puts src/ on the classpath
+```
+
+```clojure
+(require '[h.registry :as r] '[h.config :as c])
+(r/catalog (c/home-path))
+(require '[h.llm :as l])
+(l/ask-direct "say hi")
+(require '[h.dispatch :as d])
+(d/main ["ls"])                ; the full CLI, REPL-safe (returns the exit code)
+```
+
+Edit `src/h/helpers/foo.clj`, eval, run `h foo` in a terminal — same code
+path, no restart anywhere. For Emacs/CIDER (or any nREPL client):
+`bb nrepl-server`.
+
+## Agent workflow
+
+- Start a REPL agents can reach: `bb nrepl-server 1667 & echo 1667 > .nrepl-port`
+- `AGENTS.md` teaches pi the helper contract, the API surface, and the
+  mandatory verify-by-eval loop (`clj-nrepl-eval` against the live nREPL).
+- `.pi/extensions/clj-hooks.ts` runs `clj-paren-repair` (+ cljfmt) after
+  every pi edit of a `.clj` file and tells the model to re-read when the
+  formatter changed it.
+- `h new NAME "desc" --agent` = pi writes the helper, evals it until `main`
+  returns 0, then runs it through `./h` itself.
+
+## Configuration (`config.edn`)
+
+```edn
+{:identity {:name "h" :version "0.1.0"}   ; a work clone can say "hw"
+ :llm {:url "http://fig:8080/v1"          ; OpenAI-compatible, /v1 included
+       :model "qwen3.8-27b-fp8"
+       :context-chars 8000                ; per-file truncation for h ask
+       :timeout-ms 120000}                ; generous: cold model loads are slow
+ :pi {:cmd ["pi" "-p" "--no-session"]}
+ :router {:mode :llm                      ; :llm | :suggest | :off
+          :min-confidence 0.7}
+ :on-fail :suggest}                       ; :suggest | :off — LLM diagnosis on failure
+```
+
+Values deep-merge over built-in defaults. `$H_HOME` points `h` at a
+different checkout (it must contain `bb.edn` and `src/h/helpers/`).
+
+## LLM + pi backends
+
+- **Direct** (`h.llm/ask-direct`): the LAN llama-swap router, OpenAI
+  compatible. Requests pin HTTP/1.1 — the default JDK h2c upgrade breaks
+  uvicorn/h11-style servers (wire-verified; do not remove the pin).
+- **pi** (`h.llm/ask-pi`): the coding agent, tools and all. Only ever runs
+  on an explicit `--agent` — never as a silent fallback.
+- The model lineup on the endpoint **drifts**; `/v1/models` is the source of
+  truth and `config.edn` is just the pin. `h doctor` cross-checks and lists
+  what's actually available. First call to an unloaded model cold-starts it
+  (can take minutes — the spinner shows elapsed time).
+
+## Duplicating this setup (new machine / work clone)
+
+1. babashka ≥ 1.13.219:
+   `bash < <(curl -s https://raw.githubusercontent.com/babashka/babashka/master/install)`
+2. [`bbin`](https://github.com/babashka/bbin), then the agent tooling:
+   ```sh
+   bbin install https://github.com/bhauman/clojure-mcp-light.git --tag v0.2.2 \
+     --as clj-nrepl-eval --main-opts '["-m" "clojure-mcp-light.nrepl-eval"]'
+   bbin install https://github.com/bhauman/clojure-mcp-light.git --tag v0.2.2 \
+     --as clj-paren-repair --main-opts '["-m" "clojure-mcp-light.paren-repair"]'
+   ```
+3. `pi` on PATH; LAN reachability to the LLM endpoint.
+4. `git clone … && ./install.sh [name]` — the name is the command
+   (`./install.sh hw` for the work deployment), edit `config.edn` to taste.
+5. `h doctor` → all green = done.
+
+No build step, no deps to fetch: `bb.edn` ships no `:deps` because
+everything `h` uses is built into the native babashka binary.
+
+## Troubleshooting
+
+- **`h: llm unavailable (…)`** — endpoint down or unreachable; deterministic
+  paths (exact/prefix/typo matches, `ls`, `scribe`, …) keep working.
+- **First LLM call hangs then times out** — the model is cold-loading;
+  llama-swap keeps loading after the timeout, so just retry.
+- **Model id rejected** — the lineup drifted; `h doctor` lists current ids,
+  update `:llm :model`.
+- **`h` not found** — `~/.local/bin` not on PATH (install.sh warns).
+- **Router acting weird** — set `:router {:mode :off}` (or `:suggest`);
+  everything else is unaffected.
