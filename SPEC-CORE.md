@@ -1,11 +1,12 @@
 # SPEC-CORE — what `h` is
 
-The implementation-agnostic spec. SPEC.md (A) and SPEC-B.md (B) are
-*attempts*; this file is the product. If a future implementation contradicts
-A or B but satisfies this file, it is correct. Revised 2026-08-15 after the
-ecosystem survey (SPEC-B §7) and the ambition reset: TUI first-class, agent
-machinery demoted to helper-land, the always-on local LLM promoted to a
-foundation asset.
+The spec. This file is the product; the codebase in `src/` is the current
+(v0.1 "B") implementation, which §3 evolves. Earlier spec attempts (A, B)
+and their rationale live in git history — if an implementation contradicts
+them but satisfies this file, it is correct. The ecosystem survey backing
+§3's choices is in ECOSYSTEM.md. Revised 2026-08-15 after the ambition
+reset: TUI first-class, agent machinery demoted to helper-land, the
+always-on local LLM promoted to a foundation asset.
 
 ## 1. Invariants
 
