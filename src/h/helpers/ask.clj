@@ -18,7 +18,7 @@
   (let [agent? (some #{"--agent"} args)
         [question & files] (remove #{"--agent"} args)
         question (or question
-                     (when-not (ui/tty?) (str/trim (slurp *in*))))]
+                     (when-not (ui/tty? :stdin) (str/trim (slurp *in*))))]
     (cond
       (str/blank? question) (usage)
 

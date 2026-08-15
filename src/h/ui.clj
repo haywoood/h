@@ -2,18 +2,23 @@
   "Terminal reporting: colors, glyphs, aligned tables, spinners, durations.
   Pure output — no processes, no network. Degrades to plain text when the
   process is not attached to a terminal or NO_COLOR is set."
-  (:require [clojure.string :as str]))
+  (:require [babashka.terminal :as term]
+            [clojure.string :as str]))
 
 (defn tty?
-  "True when this process is attached to a terminal."
-  []
-  (some? (System/console)))
+  ([] (tty? :stdout))
+  ([stream] (term/tty? stream)))
 
-(defn color? []
-  (and (tty?) (nil? (System/getenv "NO_COLOR"))))
+(defn color?
+  ([] (color? :stdout))
+  ([stream] (and (tty? stream) (nil? (System/getenv "NO_COLOR")))))
+
+(def ^:dynamic *sgr-stream*
+  "Stream styled strings are destined for; sgr checks its tty-ness."
+  :stdout)
 
 (defn- sgr [code s]
-  (if (color?) (str "\u001b[" code "m" s "\u001b[0m") (str s)))
+  (if (color? *sgr-stream*) (str "\u001b[" code "m" s "\u001b[0m") (str s)))
 
 (defn bold [s] (sgr 1 s))
 (defn dim [s] (sgr 2 s))
@@ -31,13 +36,13 @@
 (defn note
   "Quiet transparency line on stderr (routing decisions, timings, hints)."
   [& parts]
-  (binding [*out* *err*]
+  (binding [*out* *err* *sgr-stream* :stderr]
     (println (dim (str/join " " parts)))))
 
 (defn warn
   "Attention line on stderr."
   [& parts]
-  (binding [*out* *err*]
+  (binding [*out* *err* *sgr-stream* :stderr]
     (println (yellow (str/join " " parts)))))
 
 (defn- visible-length [s]
@@ -71,7 +76,7 @@
   "Start a spinner labelled `label` on stderr; returns an idempotent stop fn.
   Off-terminal it prints `label…` once instead (so logs stay readable)."
   [label]
-  (if-not (color?)
+  (if-not (color? :stderr)
     (do (binding [*out* *err*] (println (str label "…")))
         (fn []))
     (let [stop (volatile! false)
@@ -81,7 +86,7 @@
                      (loop [i 0]
                        (when-not @stop
                          (let [secs (quot (- (System/currentTimeMillis) t0) 1000)]
-                           (binding [*out* *err*]
+                           (binding [*out* *err* *sgr-stream* :stderr]
                              (print (str "\r\u001b[2K"
                                          (cyan (str (nth spinner-frames (mod i (count spinner-frames)))))
                                          " " label
@@ -95,7 +100,7 @@
         (when-not @stop
           (vreset! stop true)
           (.join t 250)
-          (binding [*out* *err*]
+          (binding [*out* *err* *sgr-stream* :stderr]
             (print "\r\u001b[2K")
             (flush)))))))
 
