@@ -126,6 +126,11 @@ Config names roles, not just one model:
   load state) is read, not ignored: doctor validates both pins; the TUI
   shows which models are warm; a helper can request a capability
   (`:needs :tools`) instead of a name.
+- **Prerequisite (infra, not code):** the fig lineup is currently all
+  27B+ — the `:fast` tier only pays off once llama-swap keeps a genuinely
+  small model (4–8B) resident. Until then `:fast` may equal `:main`; the
+  implementation must not assume they differ, and doctor should note when
+  the `:fast` pin is not a warm model.
 
 ### 3.3 The command center (TUI)
 
