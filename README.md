@@ -31,21 +31,29 @@ h doctor          # green = this machine is fully set up
 
 A helper is one file: `src/h/helpers/<name>.clj`. Dashes in the name become
 underscores in the filename; subdirectories become `/` in the command
-(`src/h/helpers/net/dns.clj` → `h net/dns`).
+(`src/h/helpers/net/dns.clj` → `h net/dns`). The interface is declared,
+not narrated: an optional `cli` map (babashka.cli, must be a literal) feeds
+argv parsing, the derived `--help`, and the LLM router. From the shipped
+`scribe` helper:
 
 ```clojure
-(ns h.helpers.greet
-  "print a friendly greeting")           ; ← shown by `h ls` and the router
+(ns h.helpers.scribe
+  "append timestamped entries to a journal or log file")
 
-(defn main [args]                        ; args = vector of CLI strings
-  (println "hello," (or (first args) "world"))
-  0)                                     ; int exit code
+(def cli
+  {:spec {:show {:desc "tail the last N lines (default 20)"}
+          :list {:desc "list a directory, newest first" :coerce :boolean}}
+   :args->opts [:file]
+   :restrict [:show :list :file]})
+
+(defn main [{:keys [file show list args]}] …)  ; :args = extra positionals
 ```
 
-That's it — no registration, no shim. `h greet` finds it immediately.
-Or generate one: `h new greet "print a friendly greeting"` (add `--agent`
-to have pi write the implementation and verify it by REPL eval before
-handing it back).
+Without a `cli` map, `main` just receives the raw vector of CLI strings.
+That's it — no registration, no shim. `h scribe` finds it immediately, and
+`h scribe --help` prints the derived usage. Or generate one:
+`h new greet "print a friendly greeting"` (add `--agent` to have pi write
+the implementation and verify it by REPL eval before handing it back).
 
 Helpers run **in-process** inside the dispatcher: return exit codes, never
 call `System/exit`, and keep namespaces free of load-time side effects.

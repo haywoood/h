@@ -7,17 +7,23 @@
   "Run cmd (vector of strings) with args appended.
   Default: interactive — the child inherits this process's stdio (so TUIs and
   pi render properly); returns the exit code.
+  :in replaces the inherited stdin (e.g. (java.io.File. \"/dev/null\") when our
+  own stdin was already consumed as data — bb breaks a child's inherited
+  fd 0 once the parent has read the pipe).
   :capture true → {:out … :err … :exit …} instead.
   :dir and :env pass through to the child."
-  [cmd args & {:keys [capture dir env]}]
-  (let [argv (into (mapv str cmd) (map str) args)
-        opts (cond-> {}
+  [cmd args & {:keys [capture dir env in]}]
+  (let [argv (vec (into (mapv str cmd) (map str) args))
+        opts (cond-> (cond
+                       capture {:out :string :err :string}
+                       in {:out :inherit :err :inherit :in in}
+                       :else {:inherit true})
                dir (assoc :dir (str dir))
                env (assoc :extra-env env))]
     (if capture
-      (-> @(p/process (assoc opts :out :string :err :string) argv)
+      (-> @(apply p/process (cons opts argv))
           (select-keys [:out :err :exit]))
-      (:exit @(p/process (assoc opts :inherit true) argv)))))
+      (:exit @(apply p/process (cons opts argv))))))
 
 (defn read-truncated
   "First n characters of file."

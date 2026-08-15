@@ -13,13 +13,30 @@ helper name — `src/h/helpers/net/dns.clj` is invoked as `h net/dns`):
 (ns h.helpers.<dotted-name>
   "one-line docstring — this is what `h ls` and the LLM router see")
 
-(defn main [args]   ; args = vector of CLI strings
+;; optional: declare the CLI as a LITERAL map (babashka.cli spec). When
+;; present, argv is parsed, `h <name> --help` is derived from it, and
+;; `main` receives the parsed opts map:
+(def cli
+  {:spec {:opt {:desc "what the option does"}}
+   :args->opts [:first-positional]
+   :restrict [:opt :first-positional]})
+
+(defn main [args]   ; opts map when cli is declared,
+                    ; raw vector of CLI strings when not
   …
   0)                ; int exit code; 0 = success, 2 = usage error
 ```
 
 Rules:
 - The ns docstring is mandatory and must be one line (`h doctor` checks it).
+- `cli`, when present, MUST be a literal map — a non-literal `(def cli …)`
+  is ignored and `main` gets the raw vector. `:restrict` must list the
+  `:args->opts` keys too, or positionals are rejected as unknown options.
+  An option without `:coerce` takes an optional value: bare `--opt` →
+  `true`, `--opt 5` → `5`; never add `:coerce :long` to such options
+  (the bare form then throws "Missing value").
+- With a `cli` map, `main` receives the parsed opts map; positionals beyond
+  `:args->opts` arrive under `:args` (a vector).
 - `main` returns an int exit code. Return codes — never call `System/exit`
   (helpers run in-process inside the dispatcher).
 - No side effects at load time (no I/O, no network, no config reads at the
@@ -32,7 +49,9 @@ Rules:
 
 - `h.io/run` — subprocesses: `(hio/run ["git" "status"] [] :capture true)`
   → `{:out … :err … :exit …}`; without `:capture` the child inherits the
-  terminal and the exit code is returned.
+  terminal and the exit code is returned. `:in (java.io.File. "/dev/null")`
+  gives the child dead stdin (use it when our stdin was consumed as data —
+  bb breaks a child's inherited fd 0 after the parent reads the pipe).
 - `h.io/read-truncated` — `(hio/read-truncated "notes.md" 8000)` for LLM
   context windows.
 - `h.llm/ask-direct` — the local model:

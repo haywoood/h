@@ -2,7 +2,8 @@
   "CLI parsing and the dispatch ladder. The only namespace that knows argv.
   Deterministic paths (builtins, exact/prefix/levenshtein matches) never touch
   the network; the LLM router only runs when nothing local matched."
-  (:require [babashka.fs :as fs]
+  (:require [babashka.cli :as bcli]
+            [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [h.config :as config]
@@ -13,6 +14,16 @@
             [h.ui :as ui]))
 
 (defn- hname [] (:name (config/identity)))
+
+(defn- cli-error? [e]
+  (= :org.babashka/cli (get (ex-data e) :type)))
+
+(defn- derived-help
+  "Derived usage for a helper with a declared cli spec: name — doc, blank
+  line, formatted option table."
+  [entry cli-spec]
+  (str (:name entry) " — " (or (:doc entry) "")
+       "\n\n" (bcli/format-opts cli-spec)))
 
 ;; ---------------------------------------------------------------- rendering
 
@@ -46,17 +57,40 @@
 
 (defn- run-helper
   "Load the helper ns, call its main in-process; tee output for the on-fail
-  doctor when :on-fail is :suggest. Returns the helper's exit code."
+  doctor when :on-fail is :suggest. When the helper declares (def cli
+  <literal-map>), argv is parsed with babashka.cli, `--help`/`-h` prints
+  derived help, and main receives the parsed opts map (leftover positionals
+  under :args); without a cli spec main gets the raw vector.
+  Returns the helper's exit code."
   [entry args cfg]
   (if-let [main-fn (try (requiring-resolve (symbol (str (:ns entry)) "main"))
                         (catch Exception e
                           (ui/warn (str "failed to load " (:file entry) ": " (ex-message e)))
                           nil))]
-    (let [tee? (= :suggest (:on-fail cfg))
+    (let [cli-spec (some-> (resolve (symbol (str (:ns entry)) "cli")) deref)
+          invoke
+          (if cli-spec
+            (fn []
+              (if (some #{"--help" "-h"} args)
+                (do (println (derived-help entry cli-spec)) 0)
+                (try
+                  (let [{:keys [opts args]} (bcli/parse-args args cli-spec)]
+                    (let [r (main-fn (assoc opts :args (vec args)))]
+                      (if (integer? r) r 0)))
+                  (catch Exception e
+                    (if (cli-error? e)
+                      (do (ui/warn (ex-message e))
+                          (binding [*out* *err*]
+                            (println (derived-help entry cli-spec)))
+                          2)
+                      (throw e))))))
+            (fn []
+              (let [r (main-fn args)]
+                (if (integer? r) r 0))))
+          tee? (= :suggest (:on-fail cfg))
           sb (StringBuilder.)
           {out-w :writer out-done! :done!} (when tee? (hio/tee *out* sb 4096))
           {err-w :writer err-done! :done!} (when tee? (hio/tee *err* sb 4096))
-          invoke #(let [r (main-fn args)] (if (integer? r) r 0))
           t0 (System/currentTimeMillis)
           code (try
                  (if tee?
@@ -85,7 +119,7 @@
 (defn- help-cmd [catalog query-args]
   (if (empty? query-args)
     (usage catalog)
-    (let [menu (pr-str (mapv #(select-keys % [:name :doc]) (:helpers catalog)))
+    (let [menu (pr-str (mapv registry/menu-entry (:helpers catalog)))
           answer (llm/ask-direct
                   (str/join " " query-args)
                   :system (str "You explain which helper of the `" (hname)

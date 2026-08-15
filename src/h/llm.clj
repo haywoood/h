@@ -10,6 +10,7 @@
             [clojure.string :as str]
             [h.config :as config]
             [h.io :as hio]
+            [h.registry :as registry]
             [h.ui :as ui]))
 
 (def ^:private client
@@ -95,7 +96,9 @@
   silent fallback). Streams pi's output live and returns its exit code;
   :capture true returns pi's stdout as a string (nil + warning on failure).
   :no-tools appends --no-tools; :dir sets the working directory (pi picks up
-  AGENTS.md from there)."
+  AGENTS.md from there). When our stdin is not a tty it is the prompt's own
+  data (already consumed), so the child gets /dev/null instead — bb breaks a
+  child's inherited fd 0 once the parent has read the pipe."
   [prompt & {:keys [dir no-tools capture]}]
   (let [cmd (cond-> (vec (get-in (config/load-config) [:pi :cmd]))
               no-tools (conj "--no-tools"))]
@@ -106,7 +109,8 @@
           (unavailable! (str "pi exited " exit
                              (when-not (str/blank? err)
                                (str ": " (first (str/split-lines (str/trim err)))))))))
-      (hio/run cmd [prompt] :dir dir))))
+      (hio/run cmd [prompt] :dir dir
+               :in (when-not (ui/tty? :stdin) (java.io.File. "/dev/null"))))))
 
 (defn models
   "Model ids from GET <url>/models — the source of truth for the drifting
@@ -140,7 +144,7 @@
   "LLM intent router for a command line that matched no helper.
   → {:helper \"name\"|nil :confidence 0.0-1.0 :reason str} or nil."
   [catalog typed]
-  (let [menu (pr-str (mapv #(select-keys % [:name :doc]) (:helpers catalog)))
+  (let [menu (pr-str (mapv registry/menu-entry (:helpers catalog)))
         sys (str "You are the command router for a personal CLI called `"
                  (:name (config/identity)) "`.\n"
                  "Available helpers:\n" menu "\n"

@@ -7,6 +7,11 @@
             [h.llm :as llm]
             [h.ui :as ui]))
 
+(def cli
+  {:spec {:agent {:desc "hand the task to pi (tools on)" :coerce :boolean}}
+   :args->opts [:question]
+   :restrict [:agent :question]})
+
 (defn- usage []
   (binding [*out* *err*]
     (println "usage: h ask QUESTION [FILE…] [--agent]")
@@ -14,15 +19,13 @@
     (println "  the question can also arrive on stdin"))
   2)
 
-(defn main [args]
-  (let [agent? (some #{"--agent"} args)
-        [question & files] (remove #{"--agent"} args)
-        question (or question
+(defn main [{:keys [question agent args]}]
+  (let [question (or question
                      (when-not (ui/tty? :stdin) (str/trim (slurp *in*))))]
     (cond
       (str/blank? question) (usage)
 
-      agent? (llm/ask-pi question)
+      agent (llm/ask-pi question)
 
       :else
       (let [limit (get-in (config/load-config) [:llm :context-chars])
@@ -32,7 +35,7 @@
                                     [f (hio/read-truncated f limit)]
                                     (do (ui/warn (str "skipping " f " (not a file)"))
                                         nil))))
-                          files)]
+                          args)]
         (if (llm/ask-direct question :files context :stream true)
           0
           (do (ui/warn (str (:name (config/identity)) ": llm unavailable — is "

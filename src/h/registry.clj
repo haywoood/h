@@ -1,5 +1,6 @@
 (ns h.registry
-  "Helper catalog: scan src/h/helpers/**.clj, docs from ns docstrings.
+  "Helper catalog: scan src/h/helpers/**.clj, docs from ns docstrings,
+  declared cli specs from (def cli <literal-map>).
   Files are parsed (edamame), never loaded — the catalog stays side-effect
   free no matter what a helper does."
   (:refer-clojure :exclude [find])
@@ -8,21 +9,32 @@
             [edamame.core :as edamame]
             [h.io :as hio]))
 
-(defn- ns-decl
-  "→ {:ns sym :doc str} from a helper file's leading (ns …) form, nil when the
-  file doesn't parse or doesn't start with one."
+(defn- parse-helper
+  "→ {:ns sym :doc str :cli map-or-nil} from a helper file's top-level
+  forms, nil when the file doesn't parse or doesn't start with (ns …).
+  :cli is the value of (def cli <map>) and only when that value is a
+  literal map — non-literal specs count as nil."
   [file]
   (try
-    (let [[head ns-sym & more] (edamame.core/parse-string (slurp (str file)))]
-      (when (and (= 'ns head) (symbol? ns-sym))
-        {:ns ns-sym
-         :doc (or (first (filter string? more)) "")}))
+    (let [forms (edamame.core/parse-string-all (slurp (str file)) {:fn true})
+          [head ns-sym & more] (first forms)]
+      (when (and (seq forms) (= 'ns head) (symbol? ns-sym))
+        (let [cli (some (fn [f]
+                          (when (and (sequential? f) (= 'def (first f))
+                                     (= 'cli (second f)))
+                            (let [v (nth f 2)]
+                              (when (map? v) v))))
+                        (rest forms))]
+          {:ns ns-sym
+           :doc (or (first (filter string? more)) "")
+           :cli cli})))
     (catch Exception _ nil)))
 
 (defn catalog
   "Helpers under root's src/h/helpers.
-  → {:helpers [{:name \"net/dns\" :doc … :ns h.helpers.net.dns :file …} …]},
-  sorted by name. Subdirectories become / segments; _ in filenames becomes -."
+  → {:helpers [{:name \"net/dns\" :doc … :ns h.helpers.net.dns :file …
+  :cli map-or-nil} …]}, sorted by name. Subdirectories become / segments;
+  _ in filenames becomes -."
   [root]
   (let [dir (fs/path root "src" "h" "helpers")]
     {:helpers
@@ -32,7 +44,7 @@
                                name (-> rel
                                         (str/replace #"\.clj$" "")
                                         (str/replace "_" "-"))
-                               decl (ns-decl f)]
+                               decl (parse-helper f)]
                          :when decl]
                      (assoc decl
                             :name name
@@ -57,3 +69,12 @@
                    (sort-by first)
                    (map second))]
     (vec (distinct (concat prefixes close)))))
+
+(defn menu-entry
+  "Router/help view of a catalog entry: name + doc + option hints
+  (option name + :desc) from the declared cli spec, when present."
+  [{:keys [name doc cli]}]
+  (cond-> {:name name :doc doc}
+    cli (assoc :options (for [[k v] (seq (:spec cli))
+                              :when (string? (:desc v))]
+                          (str "--" (clojure.core/name k) " — " (:desc v))))))

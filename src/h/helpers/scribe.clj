@@ -6,6 +6,12 @@
   (:import (java.time ZoneId ZoneOffset ZonedDateTime)
            (java.time.format DateTimeFormatter)))
 
+(def cli
+  {:spec {:show {:desc "tail the last N lines (default 20)"}
+          :list {:desc "list a directory, newest first" :coerce :boolean}}
+   :args->opts [:file]
+   :restrict [:show :list :file]})
+
 (def ^:private stamp-fmt (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
 
 (defn- now-utc []
@@ -18,7 +24,7 @@
     (println "       h scribe DIR  --list       list files, newest first"))
   2)
 
-(defn- show [file n]
+(defn- tail-file [file n]
   (if (fs/regular-file? file)
     (do (doseq [line (take-last n (fs/read-all-lines file))]
           (println line))
@@ -48,12 +54,9 @@
           (ui/note (str "→ " file))
           0))))
 
-(defn main [args]
-  (let [[file & more] args
-        [flag n] more]
-    (cond
-      (nil? file) (usage)
-      (= "--show" flag) (show file (or (some-> n parse-long) 20))
-      (= "--list" flag) (list-dir file)
-      (some #(str/starts-with? % "--") more) (usage)
-      :else (append file more))))
+(defn main [{:keys [file show list args]}]
+  (cond
+    (nil? file) (usage)
+    show (tail-file file (if (true? show) 20 show))
+    list (list-dir file)
+    :else (append file args)))
