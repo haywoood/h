@@ -205,6 +205,29 @@
            :confidence (let [c (:confidence m)] (if (number? c) (double c) 0.0))
            :reason (str (:reason m))})))))
 
+(defn draft-helper
+  "Ask the LLM to propose a new helper stub for a request that did not match.
+  → {:name \"kebab-name\" :doc \"one line\" :cli {...}} or nil.
+  Uses :main tier, EDN-only reply, same parsing as route/translate."
+  [text]
+  (let [sys (format "You are designing a small CLI helper for the dispatcher `%s`.
+The user asked: \"%s\".
+No existing helper fits. Propose a new helper stub.
+Rules:
+- name: kebab-case, lowercase letters/digits/-/_ only, no leading dash
+- doc: one short sentence
+- cli: a literal babashka.cli map with :spec (descriptions), :args->opts and :restrict listing all keys.
+  If you have no options, use {} for :spec and omit :args->opts/:restrict or set them empty.
+Respond with EXACTLY one EDN map and nothing else:
+{:name \"kebab-name\" :doc \"one line\" :cli {:spec {...} :args->opts [...] :restrict [...]}} "
+                 (:name (config/identity)) text)]
+    (when-let [m (some-> (ask-direct ":draft" :system sys :tier :main :no-spinner true)
+                         parse-edn-map)]
+      (let [name (:name m) doc (:doc m) cli (:cli m)]
+        (when (and (string? name) (re-matches #"[a-z0-9][a-z0-9/_-]*" name)
+                   (string? doc))
+          {:name name :doc doc :cli (when (map? cli) cli)})))))
+
 (defn diagnose
   "One-line failure diagnosis for the on-fail doctor; nil when the LLM is down."
   [cmdline tail]

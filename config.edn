@@ -1,7 +1,7 @@
 {:identity {:name "h" :version "0.1.0"}
  :llm {:url "http://fig:8080/v1"
-       :models {:fast "qwen3.8-27b-fp8"   ; no small warm model on fig yet — :fast shares :main
-                :main "qwen3.8-27b-fp8"}
+       :models {:fast "muse-glimmer-30b-fp8"
+                :main "muse-glimmer-30b-fp8"}
        :context-chars 8000
        :timeout-ms 120000}
  :pi {:cmd ["pi" "-p" "--no-session"]}

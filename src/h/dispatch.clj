@@ -248,25 +248,52 @@
 ;; ------------------------------------------------------------- resolution
 
 (defn- route-or-hint [cfg catalog name rest-args]
-  (let [no-match! (fn []
+  (let [query (str/join " " (cons name rest-args))
+        no-match! (fn []
                     (ui/warn (str (hname) ": no helper called " name))
                     (ui/note (str "see `" (hname) " ls`, or `" (hname)
                                   " help \"what you want\"`"))
-                    1)]
+                    1)
+        try-draft (fn [reason]
+                    (ui/warn (str (hname) ": " (if (str/blank? reason) "no helper matched" reason)))
+                    (ui/note (str "see `" (hname) " ls`"))
+                    (if (and (ui/tty? :stdin) (ui/tty? :stderr))
+                      (if-let [{:keys [name doc cli]} (llm/draft-helper query)]
+                        (let [path (str "src/h/helpers/" (str/replace name "-" "_") ".clj")]
+                          (binding [*out* *err*]
+                            (print (str "draft " path " for this? [y/N] "))
+                            (flush)
+                            (let [ans (str/trim (slurp *in*))]
+                              (if (= "y" (str/lower-case ans))
+                                (do (scaffold/new-helper name doc :cli cli)
+                                    1)
+                                1))))
+                        1)
+                      1))]
     (if (not= :llm (get-in cfg [:router :mode]))
       (no-match!)
       (if-let [{:keys [helper confidence reason]}
-               (llm/route catalog (str/join " " (cons name rest-args)))]
+               (llm/route catalog query)]
         (if (and helper
                  (>= confidence (get-in cfg [:router :min-confidence]))
                  (registry/find catalog helper))
           (do (ui/note (str (hname) ": → " helper " (" reason ")"))
               (run-helper (registry/find catalog helper) rest-args cfg))
-          (do (ui/warn (str (hname) ": "
-                            (if (str/blank? reason) "no helper matched" reason)))
-              (ui/note (str "see `" (hname) " ls`"))
-              1))
-        (no-match!)))))
+          (try-draft reason))
+        (do (ui/warn (str (hname) ": no helper called " name))
+            (ui/note (str "see `" (hname) " ls`, or `" (hname)
+                          " help \"what you want\"`"))
+            (if (and (ui/tty? :stdin) (ui/tty? :stderr))
+              (if-let [{:keys [name doc cli]} (llm/draft-helper query)]
+                (let [path (str "src/h/helpers/" (str/replace name "-" "_") ".clj")]
+                  (binding [*out* *err*]
+                    (print (str "draft " path " for this? [y/N] "))
+                    (flush)
+                    (let [ans (str/trim (slurp *in*))]
+                      (if (= "y" (str/lower-case ans))
+                        (do (scaffold/new-helper name doc :cli cli) 1)
+                        1)))))
+              1))))))
 
 (defn- dispatch-helper [cfg catalog name rest-args]
   (if-let [entry (registry/find catalog name)]
