@@ -68,11 +68,15 @@
   :tier picks the model (:main default, :fast for latency-critical paths);
   :stream true prints tokens as they arrive (and still returns the full text);
   without it the reply is returned with any <think> block stripped.
-  Returns nil (plus one stderr warning) on any HTTP/timeout/parse failure."
-  [prompt & {:keys [system files stream label tier] :or {tier :main}}]
+  Returns nil (plus one stderr warning) on any HTTP/timeout/parse failure.
+  :no-spinner true suppresses the stderr spinner (for callers that render
+  their own progress — the TUI)."
+  [prompt & {:keys [system files stream label tier no-spinner]
+             :or {tier :main}}]
   (let [{:keys [url timeout-ms]} (:llm (config/load-config))
         model (model-for tier)
-        stop! (ui/spinner-start (or label (str "→ " model)))]
+        stop! (if no-spinner (constantly nil)
+                  (ui/spinner-start (or label (str "→ " model))))]
     (try
       (let [resp (http/post (str url "/chat/completions")
                             {:client @client
@@ -177,6 +181,29 @@
         {:helper helper
          :confidence (let [c (:confidence m)] (if (number? c) (double c) 0.0))
          :reason (str (:reason m))}))))
+
+(defn translate
+  "Free text → helper command line, for the TUI confirm bar.
+  → {:argv [words…] :confidence 0.0-1.0 :reason str} or nil (nothing fits,
+  or the endpoint is down). :tier :fast, EDN-only reply like route."
+  [catalog text]
+  (let [menu (pr-str (mapv registry/menu-entry (:helpers catalog)))
+        sys (str "You are the command translator for a personal CLI called `"
+                 (:name (config/identity)) "`.\n"
+                 "Available helpers (name — doc; options from the cli spec):\n" menu "\n"
+                 "The user typed: " text "\n"
+                 "If (and only if) one helper fits, translate the request into the\n"
+                 "exact command words: helper name first, then option and positional words.\n"
+                 "Respond with EXACTLY one EDN map and nothing else:\n"
+                 "{:argv [<words> or nil] :confidence <number 0.0-1.0> :reason \"<≤12 words>\"}")]
+    (when-let [m (some-> (ask-direct ":translate" :system sys :tier :fast
+                                     :no-spinner true)
+                         parse-edn-map)]
+      (when-let [argv (:argv m)]
+        (when (and (sequential? argv) (seq argv) (every? string? argv))
+          {:argv (vec argv)
+           :confidence (let [c (:confidence m)] (if (number? c) (double c) 0.0))
+           :reason (str (:reason m))})))))
 
 (defn diagnose
   "One-line failure diagnosis for the on-fail doctor; nil when the LLM is down."

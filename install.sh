@@ -8,5 +8,7 @@ case ":$PATH:" in
   *) echo "warning: $HOME/.local/bin is not on PATH" >&2 ;;
 esac
 ln -sfn "$root/h" "$HOME/.local/bin/$name"
+# warm the TUI dep (offline installs still work — non-TUI paths need no deps)
+(cd "$root" && bb prepare) || echo "warning: bb prepare failed (TUI will not load)" >&2
 echo "installed '$name' -> $root/h"
 echo "try: $name ls   (and: $name doctor)"

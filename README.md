@@ -18,6 +18,7 @@ h doctor          # green = this machine is fully set up
 
 | command | what it does |
 |---|---|
+| `h` (bare) | on a tty: opens the TUI command center (palette + NL prompt); piped: usage |
 | `h <helper> [args…]` | run a helper (exact, prefix, or close-typo match) |
 | `h <anything else>` | LLM router picks the helper for your intent (transparent: `h: → scribe (…)` on stderr) |
 | `h ls` | list helpers with their docs |
@@ -27,6 +28,23 @@ h doctor          # green = this machine is fully set up
 | `h forge NAME ["desc"]` | have pi write the helper and verify it against a live nREPL |
 | `h doctor` | environment self-check (bb version, config, catalog, pi, endpoint, model drift) |
 | `h --version` | deployment name + version from config |
+
+## TUI command center
+
+Bare `h` on a terminal opens a full-screen palette over your helpers:
+
+- **typing** filters by name/doc (case-insensitive substring);
+- **Enter** runs the selected helper — the TUI exits first, so the helper
+  streams normally; `q` (empty input) or `esc` quits;
+- **free text** that matches nothing is translated to a command by the `:fast`
+  model and shown on a confirm bar (`run: h … — enter to run, esc to cancel`)
+  — nothing executes without the Enter;
+- the **status strip** shows the endpoint and both model pins' warmth
+  (`● up · fast:<id>(warm|cold) · main:<id>(warm|cold)`).
+
+On a pipe (or when the dep isn't prepared) bare `h` prints the classic usage.
+The TUI is the only part that needs a dependency — `bb prepare` fetches
+[charm.clj](https://github.com/TimoKramer/charm.clj); install.sh runs it.
 
 ## Adding a helper (one file)
 
@@ -148,8 +166,10 @@ and serves both tiers. Keep a small model resident for `:fast` —
    (`./install.sh hw` for the work deployment), edit `config.edn` to taste.
 5. `h doctor` → all green = done.
 
-No build step, no deps to fetch: `bb.edn` ships no `:deps` because
-everything `h` uses is built into the native babashka binary.
+No build step: everything `h` uses is built into the native babashka binary
+except the TUI, which needs one git dep (charm.clj) that `bb prepare` —
+run by install.sh — fetches once into `~/.gitlibs`. Offline installs still
+work; only the TUI falls back to classic usage.
 
 ## Troubleshooting
 

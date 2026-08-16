@@ -258,7 +258,11 @@
          catalog (delay (registry/catalog (config/home-path)))
          [cmd & rest-args] args]
      (case cmd
-       nil (usage @catalog)
+       nil (if (and (ui/tty? :stdout) (ui/tty? :stdin))
+             (if-let [argv ((requiring-resolve 'h.tui/start!))]
+               (main argv)          ; run OUTSIDE the TUI (normal streaming)
+               0)
+             (usage @catalog))
        ("-h" "--help") (usage @catalog)
        "--version" (do (println (str (hname) " " (:version (config/identity)))) 0)
        "ls" (do (println (helpers-table @catalog)) 0)
