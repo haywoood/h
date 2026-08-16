@@ -142,6 +142,44 @@
             2)
         (scaffold/new-helper name (when (seq desc) (str/join " " desc)))))))
 
+(defn- complete-cmd
+  "Hidden completion backend: `__complete <word-index> <words…>` prints one
+  candidate per line — no styling, no network, always exits 0."
+  [catalog [word-index & words]]
+  (let [idx (try (Integer/parseInt (str word-index)) (catch Exception _ -1))]
+    (cond
+      (= idx 1)
+      (doseq [w (concat (map :name (:helpers catalog))
+                        ["ls" "help" "new" "doctor" "completions" "--version"])]
+        (println w))
+      (>= idx 2)
+      (if-let [spec (:spec (some-> (registry/find catalog (first words)) :cli))]
+        (doseq [k (keys spec)] (println (str "--" (name k))))))
+    0))
+
+(defn- completions-cmd
+  "Print a sourceable shell completion script. The identity :name is
+  substituted for `h` throughout, so a renamed clone emits its own name."
+  [shell]
+  (case shell
+    "zsh" (do
+            (println (str "_" (hname) "() {\n"
+                          "  local -a reply\n"
+                          "  reply=(${(f)\"$(" (hname) " __complete $CURRENT ${words[@]:1} 2>/dev/null)\"})\n"
+                          "  compadd -a reply\n"
+                          "}\n"
+                          "compdef _" (hname) " " (hname)))
+            0)
+    "bash" (do
+             (println (str "_" (hname) "() {\n"
+                           "  COMPREPLY=($(" (hname) " __complete $COMP_CWORD \"${COMP_WORDS[@]:1}\" 2>/dev/null))\n"
+                           "}\n"
+                           "complete -F _" (hname) " " (hname)))
+             0)
+    (do (ui/warn (str (hname) " completions: unknown shell " (pr-str shell)
+                      " (expected zsh or bash)"))
+        2)))
+
 (defn- version->vec [v]
   (mapv #(or (parse-long %) 0) (str/split (str v) #"\.")))
 
@@ -269,4 +307,6 @@
        "help" (help-cmd @catalog rest-args)
        "new" (new-cmd rest-args)
        "doctor" (doctor-cmd cfg @catalog)
+       "__complete" (complete-cmd @catalog rest-args)
+       "completions" (completions-cmd (first rest-args))
        (dispatch-helper cfg @catalog cmd (vec rest-args))))))

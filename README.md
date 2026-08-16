@@ -27,6 +27,7 @@ h doctor          # green = this machine is fully set up
 | `h new NAME ["desc"]` | scaffold a helper stub (deterministic, no LLM) |
 | `h forge NAME ["desc"]` | have pi write the helper and verify it against a live nREPL |
 | `h doctor` | environment self-check (bb version, config, catalog, pi, endpoint, model drift) |
+| `h completions zsh|bash` | print a sourceable completion script (uses `h __complete`) |
 | `h --version` | deployment name + version from config |
 
 ## TUI command center
