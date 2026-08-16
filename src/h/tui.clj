@@ -1,30 +1,20 @@
 (ns h.tui
-  "The command center: bare `h` on a tty opens this full-screen palette
+  "The command center: bare `h` on a tty opens this full-screen TUI
   (charm.clj). Typing filters helpers; Enter runs the selection; free text
-  that matches nothing is translated by the :fast model and confirmed
-  before running. start! → argv words to execute, or nil when the user quits."
+  that matches nothing is translated by the :fast model and confirmed before
+  running. Tab cycles the palette → history → chat panes.
+  start! → argv words to execute, or nil when the user quits."
   (:require
    [charm.program :as program]
    [charm.style.core :as st]
    [clojure.string :as str]
    [h.config :as config]
+   [h.history :as history]
    [h.llm :as llm]
-   [h.registry :as registry]))
+   [h.registry :as registry]
+   [h.ui :as ui]))
 
 ;; -------------------------------------------------------------------- model
-
-(defn- history-path [] (str (config/home-path) "/.h-history.edn"))
-
-(defn- read-history [n]
-  (try
-    (let [f (history-path)]
-      (when (.exists (java.io.File. f))
-        (->> (line-seq (clojure.java.io/reader f))
-             (keep #(try (clojure.edn/read-string %) (catch Exception _ nil)))
-             (take-last n)
-             reverse
-             vec)))
-    (catch Exception _ [])))
 
 (defn- filtered [{:keys [catalog input]}]
   (let [q (str/lower-case input)]
@@ -48,7 +38,8 @@
      :view :palette
      :history []
      :chat []
-     :chat-input ""}))
+     :chat-input ""
+     :chat-waiting? false}))
 
 (defn- min-confidence []
   (get-in (config/load-config) [:router :min-confidence] 0.7))
@@ -60,28 +51,14 @@
     state
     (assoc state :selected (mod (+ (:selected state) delta) n))))
 
-(defn- handle-key [state m]
+(defn- palette-key [state m]
   (let [key (:key m)
         mod? (or (:ctrl m) (:alt m))
-        view (:view state)
         rows (filtered state)]
     (cond
-      (= :tab key)
-      (let [next-view (case view
-                        :palette :history
-                        :history :chat
-                        :chat :palette
-                        :palette)]
-        [(assoc state :view next-view :selected 0) nil])
-      (= :palette view)
-      (cond
-        ;; ctrl+c — charm's SIGINT hook
-        (and (= "c" key) (:ctrl m))
-        [state program/quit-cmd]
-
-        ;; q quits only with an empty input
-        (and (string? key) (= "q" key) (not mod?) (empty? (:input state)))
-        [state program/quit-cmd])
+      ;; q quits only with an empty input
+      (and (string? key) (= "q" key) (not mod?) (empty? (:input state)))
+      [state program/quit-cmd]
 
       ;; esc: cancel pending, clear input, or quit
       (= :escape key)
@@ -128,17 +105,76 @@
 
       :else [state nil])))
 
+(defn- history-key [state m]
+  (let [key (:key m)
+        n (count (:history state))]
+    (cond
+      (= :escape key) [(assoc state :view :palette) nil]
+      (and (string? key) (= "q" key) (not (:ctrl m)) (not (:alt m)))
+      [state program/quit-cmd]
+      (or (= :up key) (and (string? key) (= "p" key) (:ctrl m)))
+      [(move state -1 n) nil]
+      (or (= :down key) (and (string? key) (= "n" key) (:ctrl m)))
+      [(move state 1 n) nil]
+      (and (= :enter key) (pos? n))
+      (let [entry (nth (vec (reverse (:history state)))
+                       (min (:selected state) (dec n)))]
+        [(assoc state :view :palette
+                :input (str/join " " (map str (:argv entry)))
+                :selected 0) nil])
+      :else [state nil])))
+
+(defn- chat-key [state m]
+  (let [key (:key m)]
+    (cond
+      (= :escape key) [(assoc state :view :palette) nil]
+      (= :backspace key)
+      [(assoc state :chat-input
+              (let [s (:chat-input state)]
+                (if (empty? s) "" (subs s 0 (dec (count s)))))) nil]
+      (and (= :enter key)
+           (not (str/blank? (:chat-input state)))
+           (not (:chat-waiting? state)))
+      (let [q (:chat-input state)]
+        [(assoc state :chat-input "" :chat-waiting? true)
+         (program/cmd (fn [] {:type :chat-answer :q q
+                              :data (llm/ask-direct q :tier :main
+                                                    :no-spinner true)}))])
+      (or (string? key) (= :space key))
+      (if (or (:ctrl m) (:alt m))
+        [state nil]
+        [(assoc state :chat-input
+                (str (:chat-input state) (if (string? key) key " "))) nil])
+      :else [state nil])))
+
+(defn- handle-key [state m]
+  (let [key (:key m)]
+    (cond
+      (and (= "c" key) (:ctrl m)) [state program/quit-cmd]
+      (= :tab key) [(assoc state
+                           :view (case (:view state)
+                                   :palette :history
+                                   :history :chat
+                                   :chat :palette
+                                   :palette)
+                           :selected 0) nil]
+      :else (case (:view state)
+              :history (history-key state m)
+              :chat (chat-key state m)
+              (palette-key state m)))))
+
 (defn- update [state m]
   (cond
     (= :window-size (:type m))
     [(assoc state :width (:width m) :height (:height m)) nil]
 
-    ;; async init cmd: endpoint warmth
     (= :models (:type m))
     [(assoc state :models (or (:data m) [])
             :status (if (:data m) :up :down)) nil]
 
-    ;; async translate cmd: confirm bar or a flash on the status line
+    (= :history (:type m))
+    [(assoc state :history (or (:data m) [])) nil]
+
     (= :translated (:type m))
     (let [t (:data m)
           ok (and t (>= (:confidence t) (min-confidence)))]
@@ -149,6 +185,13 @@
                            (or (when (seq (:reason t)) (:reason t))
                                "no confident match"))))
        nil])
+
+    (= :chat-answer (:type m))
+    [(-> state
+         (assoc :chat (conj (:chat state)
+                            {:q (:q m) :a (or (:data m) "(llm unavailable)")}))
+         (assoc :chat-waiting? false))
+     nil]
 
     :else (handle-key state m)))
 
@@ -184,7 +227,58 @@
       translating? (str base "  " (st/styled "· translating…" :faint true))
       :else base)))
 
-(defn- view [{:keys [name version height] :as s}]
+(defn- ago [ts]
+  (try
+    (let [d (max 0 (- (.getEpochSecond (java.time.Instant/now))
+                      (.getEpochSecond (java.time.Instant/parse ts))))]
+      (cond (< d 60) (str d "s ago")
+            (< d 3600) (str (quot d 60) "m ago")
+            (< d 86400) (str (quot d 3600) "h ago")
+            :else (str (quot d 86400) "d ago")))
+    (catch Exception _ "")))
+
+(defn- history-view [{:keys [name version history height] :as s}]
+  (let [n (count history)
+        ordered (vec (reverse history))          ; newest first
+        rows (if (zero? n)
+               [(st/styled "(no runs yet)" :faint true)]
+               (mapv (fn [i]
+                       (let [{:keys [argv exit ms ts]} (nth ordered i)
+                             line (str (if (zero? exit) "✓" "✗") " "
+                                       (str/join " " (map str argv))
+                                       "  " (ui/duration ms)
+                                       "  " (ago ts))]
+                         (if (= i (min (:selected s) (dec n)))
+                           (st/styled line :reverse true)
+                           line)))
+                     (range n)))
+        head [(st/styled (str name " " version " · history"
+                              "  (enter: prefill · esc: palette · tab: cycle)")
+                         :bold true)
+              ""]
+        body (concat head rows)
+        pad (max 0 (- height (count body) 1))]
+    (str/join "\n" (concat body (repeat pad "") [(status-line s)]))))
+
+(defn- chat-view [{:keys [name version height chat chat-input chat-waiting?] :as s}]
+  (let [qa (mapcat (fn [{:keys [q a]}]
+                     (concat [(st/styled (str "❯ " q) :bold true)]
+                             (str/split-lines (str a))
+                             [""]))
+                   chat)
+        head [(st/styled (str name " " version " · chat"
+                              "  (esc: palette · tab: cycle)")
+                         :bold true)
+              ""]
+        input-line (str "❯ " (st/styled chat-input :bold true)
+                        (when chat-waiting?
+                          (st/styled "  · thinking…" :faint true)))
+        avail (max 1 (- height (count head) 3))
+        body (concat head (take-last avail qa) [input-line])
+        pad (max 0 (- height (count body) 1))]
+    (str/join "\n" (concat body (repeat pad "") [(status-line s)]))))
+
+(defn- palette-view [{:keys [name version height] :as s}]
   (let [rows (filtered s)
         w (apply max 10 (map #(count (:name %)) rows))
         table (mapv (fn [i]
@@ -204,6 +298,12 @@
         pad (max 0 (- height (count body)))]
     (str/join "\n" (concat (drop-last body) (repeat pad "") (take-last 1 body)))))
 
+(defn- view [s]
+  (case (:view s)
+    :history (history-view s)
+    :chat (chat-view s)
+    (palette-view s)))
+
 ;; -------------------------------------------------------------------- entry
 
 (defn start!
@@ -213,9 +313,10 @@
                {:alt-screen true
                 :init (fn []
                         [(initial-state)
-                         (program/cmd (fn [] {:type :models :data (llm/models-full)}))
-                         (program/cmd (fn [] {:type :history :data (read-history 50)}))])
-                :update update
+                         (program/batch
+                          (program/cmd (fn [] {:type :models :data (llm/models-full)}))
+                          (program/cmd (fn [] {:type :history :data (history/recent 50)})))])
+                :update (fn [state m] (or (update state m) [state nil]))
                 :view view})]
     ;; (vec nil) is () — truthy — so map an empty result to nil (quit)
     (some-> (:result final) vec)))
