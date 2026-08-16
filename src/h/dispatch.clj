@@ -132,7 +132,7 @@
       (when (> elapsed 10000)
         (ui/note (str (:name entry) " finished in " (ui/duration elapsed)
                       " (exit " code ")")))
-      (when (and (pos? code) tee?)
+      (when (and (pos? code) (not= 2 code) tee?)
         (let [hist (last-history 3)
               hist-txt (when (seq hist)
                          (str "\n\nHistory (last 3):\n" (str/join "\n" (map pr-str hist))))]
@@ -308,20 +308,7 @@
           (do (ui/note (str (hname) ": → " helper " (" reason ")"))
               (run-helper (registry/find catalog helper) rest-args cfg))
           (try-draft reason))
-        (do (ui/warn (str (hname) ": no helper called " name))
-            (ui/note (str "see `" (hname) " ls`, or `" (hname)
-                          " help \"what you want\"`"))
-            (if (and (ui/tty? :stdin) (ui/tty? :stderr))
-              (if-let [{:keys [name doc cli]} (llm/draft-helper query)]
-                (let [path (str "src/h/helpers/" (str/replace name "-" "_") ".clj")]
-                  (binding [*out* *err*]
-                    (print (str "draft " path " for this? [y/N] "))
-                    (flush)
-                    (let [ans (str/trim (slurp *in*))]
-                      (if (= "y" (str/lower-case ans))
-                        (do (scaffold/new-helper name doc :cli cli) 1)
-                        1)))))
-              1))))))
+        (no-match!)))))
 
 (defn- dispatch-helper [cfg catalog name rest-args]
   (if-let [entry (registry/find catalog name)]

@@ -43,6 +43,7 @@ Rules:
   `:args->opts` arrive under `:args` (a vector).
 - `main` returns an int exit code. Return codes — never call `System/exit`
   (helpers run in-process inside the dispatcher).
+- Helpers return `2` for usage errors; the on-fail doctor skips exit 2.
 - No side effects at load time (no I/O, no network, no config reads at the
   top level). Everything must be evaluable in `bb repl`.
 - May require `h.io`, `h.llm`, `h.config`, `h.ui`, and anything built into

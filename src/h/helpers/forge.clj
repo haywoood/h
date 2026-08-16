@@ -51,7 +51,9 @@
       (let [ns-sym (->ns-sym name)
             file (->file root name)
             rel (str (fs/relativize root file))
-            description (or (str/join " " args) (str "TODO: describe " name))]
+            description (if (seq args)
+                          (str/join " " args)
+                          (str "TODO: describe " name))]
         (if (fs/exists? file)
           (do (ui/warn (str rel " already exists — refusing to overwrite"))
               1)
