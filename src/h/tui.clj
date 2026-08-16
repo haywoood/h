@@ -13,6 +13,19 @@
 
 ;; -------------------------------------------------------------------- model
 
+(defn- history-path [] (str (config/home-path) "/.h-history.edn"))
+
+(defn- read-history [n]
+  (try
+    (let [f (history-path)]
+      (when (.exists (java.io.File. f))
+        (->> (line-seq (clojure.java.io/reader f))
+             (keep #(try (clojure.edn/read-string %) (catch Exception _ nil)))
+             (take-last n)
+             reverse
+             vec)))
+    (catch Exception _ [])))
+
 (defn- filtered [{:keys [catalog input]}]
   (let [q (str/lower-case input)]
     (if (str/blank? q)
@@ -31,7 +44,11 @@
      :translating? false
      :flash nil
      :width 80 :height 24
-     :result nil}))
+     :result nil
+     :view :palette
+     :history []
+     :chat []
+     :chat-input ""}))
 
 (defn- min-confidence []
   (get-in (config/load-config) [:router :min-confidence] 0.7))
@@ -46,15 +63,25 @@
 (defn- handle-key [state m]
   (let [key (:key m)
         mod? (or (:ctrl m) (:alt m))
+        view (:view state)
         rows (filtered state)]
     (cond
-      ;; ctrl+c — charm's SIGINT hook
-      (and (= "c" key) (:ctrl m))
-      [state program/quit-cmd]
+      (= :tab key)
+      (let [next-view (case view
+                        :palette :history
+                        :history :chat
+                        :chat :palette
+                        :palette)]
+        [(assoc state :view next-view :selected 0) nil])
+      (= :palette view)
+      (cond
+        ;; ctrl+c — charm's SIGINT hook
+        (and (= "c" key) (:ctrl m))
+        [state program/quit-cmd]
 
-      ;; q quits only with an empty input
-      (and (string? key) (= "q" key) (not mod?) (empty? (:input state)))
-      [state program/quit-cmd]
+        ;; q quits only with an empty input
+        (and (string? key) (= "q" key) (not mod?) (empty? (:input state)))
+        [state program/quit-cmd])
 
       ;; esc: cancel pending, clear input, or quit
       (= :escape key)
@@ -186,8 +213,8 @@
                {:alt-screen true
                 :init (fn []
                         [(initial-state)
-                         (program/cmd
-                          (fn [] {:type :models :data (llm/models-full)}))])
+                         (program/cmd (fn [] {:type :models :data (llm/models-full)}))
+                         (program/cmd (fn [] {:type :history :data (read-history 50)}))])
                 :update update
                 :view view})]
     ;; (vec nil) is () — truthy — so map an empty result to nil (quit)

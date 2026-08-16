@@ -40,6 +40,11 @@ Bare `h` on a terminal opens a full-screen palette over your helpers:
 - **free text** that matches nothing is translated to a command by the `:fast`
   model and shown on a confirm bar (`run: h … — enter to run, esc to cancel`)
   — nothing executes without the Enter;
+- **Tab** cycles views: palette → history → chat → palette;
+- **history** pane shows the last 50 runs (`✓/✗ argv duration ago`); Enter
+  pre-fills the palette input;
+- **chat** pane sends prompts to `:main` via `h.llm/ask-direct` and renders
+  Q/A in a scrollback (Esc returns to palette);
 - the **status strip** shows the endpoint and both model pins' warmth
   (`● up · fast:<id>(warm|cold) · main:<id>(warm|cold)`).
 

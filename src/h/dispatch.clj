@@ -53,6 +53,30 @@
     (println (helpers-table catalog))
     0))
 
+;; ------------------------------------------------------------ history
+
+(defn- history-path [] (str (config/home-path) "/.h-history.edn"))
+
+(defn- append-history! [argv exit ms]
+  (try
+    (let [f (history-path)
+          line (pr-str {:ts (str (java.time.Instant/now))
+                        :argv (vec argv)
+                        :exit exit
+                        :ms ms})]
+      (spit f (str line "\n") :append true))
+    (catch Exception _)))
+
+(defn- last-history [n]
+  (try
+    (let [f (history-path)]
+      (when (.exists (java.io.File. f))
+        (->> (line-seq (clojure.java.io/reader f))
+             (keep #(try (clojure.edn/read-string %) (catch Exception _ nil)))
+             (take-last n)
+             vec)))
+    (catch Exception _ [])))
+
 ;; ------------------------------------------------------------ running one
 
 (defn- run-helper
@@ -104,13 +128,17 @@
                  (finally
                    (when tee? (out-done!) (err-done!))))
           elapsed (- (System/currentTimeMillis) t0)]
+      (append-history! (cons (:name entry) args) code elapsed)
       (when (> elapsed 10000)
         (ui/note (str (:name entry) " finished in " (ui/duration elapsed)
                       " (exit " code ")")))
       (when (and (pos? code) tee?)
-        (when-let [d (llm/diagnose (str/join " " (cons (:name entry) args))
-                                   (str sb))]
-          (ui/note (str (hname) ": doctor: " d))))
+        (let [hist (last-history 3)
+              hist-txt (when (seq hist)
+                         (str "\n\nHistory (last 3):\n" (str/join "\n" (map pr-str hist))))]
+          (when-let [d (llm/diagnose (str/join " " (cons (:name entry) args))
+                                     (str sb (or hist-txt "")))]
+            (ui/note (str (hname) ": doctor: " d)))))
       code)
     1))
 
