@@ -3,3 +3,5 @@
 .#*
 *~
 .h-history.edn
+.clj-kondo/
+.lsp/
